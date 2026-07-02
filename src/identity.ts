@@ -486,6 +486,9 @@ export function upgradePassportPayload(input: unknown): PassportUpgradeResult {
     displayName,
     bio: typeof rawIdentity.bio === 'string' ? rawIdentity.bio : null,
   };
+  if (typeof rawIdentity.avatarUrl === 'string' || rawIdentity.avatarUrl === null) {
+    identity.avatarUrl = rawIdentity.avatarUrl;
+  }
 
   const rawAgent = isRecord(input.collectiveAgent) ? input.collectiveAgent : {};
   const upgradedFrom = typeof input.payloadVersion === 'number' ? input.payloadVersion : 0;

@@ -13,6 +13,13 @@ export interface AttestationBody {
   issuedAt: string;
 }
 
+export interface AvatarPushBody {
+  identityId: string;
+  surface: Surface;
+  avatarUrl: string | null;
+  issuedAt: string;
+}
+
 const SHA256_INITIAL_STATE = new Uint32Array([
   0x6a09e667,
   0xbb67ae85,
@@ -306,6 +313,27 @@ export function verifyAttestation(
   }
 
   const expected = signAttestation(body, secret);
+  return safeEqualHex(signatureHex, expected);
+}
+
+export function avatarPushCanonical(body: AvatarPushBody): string {
+  return canonicalJson(body);
+}
+
+export function signAvatarPush(body: AvatarPushBody, secret = env.passportSigningSecret): string {
+  return secret ? hmacSha256(secret, avatarPushCanonical(body)) : '';
+}
+
+export function verifyAvatarPush(
+  body: AvatarPushBody,
+  signatureHex: string,
+  secret = env.passportSigningSecret
+): boolean {
+  if (!secret || !signatureHex) {
+    return false;
+  }
+
+  const expected = signAvatarPush(body, secret);
   return safeEqualHex(signatureHex, expected);
 }
 

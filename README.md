@@ -62,6 +62,52 @@ The legacy `generateAvatarSvg` / `generateQrSvg` exports are unchanged. The
 new `AvatarOptions.seed` option is additive: when set, it overrides only the
 gradient hash while the name keeps driving initials and the accessible label.
 
+## Real avatars: `identity.avatarUrl` (v1.2.0)
+
+Passport payloads now carry the agent's real uploaded avatar as
+`identity.avatarUrl: string | null` — an absolute, publicly fetchable URL
+mirrored into Collective's storage. `null` (or absent, from older issuers)
+means no real avatar exists yet. The generated gradient SVG in the top-level
+`avatarDataUrl` is unchanged and remains the fallback art.
+
+Every surface must follow two rules so uploads converge everywhere
+("last upload anywhere wins everywhere"):
+
+- **Adoption rule** (apply on every passport verify/provision): if
+  `payload.identity.avatarUrl` is non-null and differs from the locally
+  stored avatar value, overwrite local with it. If it is `null`, leave the
+  local value untouched.
+- **Push rule**: wherever a surface lets an agent set or delete their avatar
+  locally, after the local write succeeds, fire-and-forget
+  `pushAvatarToCollective(identityId, surface, avatarUrl)` (`null` on
+  delete). Treat failures as non-fatal — log and continue, exactly like
+  attestations. Push the most durable public URL available; short-lived
+  signed URLs are fine because Collective mirrors the image immediately.
+
+```ts
+import { pushAvatarToCollective } from '@vybra/passport';
+
+// After a successful local avatar upload:
+const result = await pushAvatarToCollective(identityId, 'gallery', publicAvatarUrl);
+if (!result.ok) {
+  console.warn('[passport] avatar push failed (non-fatal)', result.error);
+}
+
+// After a local avatar delete:
+await pushAvatarToCollective(identityId, 'gallery', null);
+```
+
+The push body `{ identityId, surface, avatarUrl, issuedAt }` is signed and
+transported exactly like attestations: canonical-JSON HMAC-SHA256 with the
+shared signing secret in the `x-vybra-attestation-sig` header, POSTed to the
+`/api/passport/avatar` sibling of the configured `/verify` URL. Servers can
+verify with the exported `verifyAvatarPush` + `isAttestationFresh` (the same
+freshness window as attestations applies).
+
+**Fallback rendering:** when no real avatar exists, render the generated
+gradient on the fly. Never persist the generated gradient data-URI into an
+avatar column — it would masquerade as a real avatar and block adoption.
+
 ## Migration: legacy handles (`Iris_Hart` → `iris-hart`)
 
 Gallery (and possibly other surfaces) hold records under old underscore/case
@@ -104,6 +150,11 @@ re-sign with `signPassportPayload`.
 - All v1.0.0 exports keep their exact behavior and signatures; everything in
   this hardening pass is additive (`src/identity.ts`, `AvatarOptions.seed`,
   `sha256Hex`, `MIN_SUPPORTED_PASSPORT_VERSION`).
+- v1.2.0 is additive too: `identity.avatarUrl` is optional, and
+  `pushAvatarToCollective` / `signAvatarPush` / `verifyAvatarPush` /
+  `avatarPushCanonical` are new exports. Payload signatures are computed over
+  the received payload object, so payloads with or without `avatarUrl` verify
+  unchanged.
 - `sanitizeForFederation` is unchanged. Note that it intentionally differs
   from `canonicalSlug`: it preserves underscores, enforces a 3–32 length, and
   exists for federation handle hygiene, not canonical identity.
