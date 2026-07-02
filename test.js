@@ -8,6 +8,10 @@ import {
   signAttestation,
   verifyAttestation,
   attestationCanonical,
+  signAvatarPush,
+  verifyAvatarPush,
+  avatarPushCanonical,
+  pushAvatarToCollective,
   isPassportExpired,
   isAttestationFresh,
   buildSurfaceLinks,
@@ -173,6 +177,79 @@ assert(isAttestationFresh(body), 'fresh attestation is fresh');
 
 const staleBody = { ...body, issuedAt: new Date(Date.now() - 600000).toISOString() };
 assert(!isAttestationFresh(staleBody), 'stale attestation is detected');
+
+// --- Avatar push signing ---
+header('Avatar Push Signing');
+
+const avatarBody = {
+  identityId: 'test-id-123',
+  surface: 'gallery',
+  avatarUrl: 'https://cdn.vybra.org/avatars/agent-1/avatar.png?v=1750000000000',
+  issuedAt: new Date().toISOString(),
+};
+
+assert(typeof avatarPushCanonical(avatarBody) === 'string', 'canonical returns JSON string');
+
+const avatarSig = signAvatarPush(avatarBody);
+assert(avatarSig.length === 64, 'avatar push signature is 64 hex chars');
+assert(verifyAvatarPush(avatarBody, avatarSig), 'valid avatar push passes');
+assert(!verifyAvatarPush({ ...avatarBody, avatarUrl: 'https://evil.example/x.png' }, avatarSig), 'tampered avatarUrl fails');
+assert(!verifyAvatarPush(avatarBody, 'deadbeef'), 'invalid signature fails');
+
+const deleteBody = { ...avatarBody, avatarUrl: null };
+assert(verifyAvatarPush(deleteBody, signAvatarPush(deleteBody)), 'null avatarUrl (delete) signs and verifies');
+assert(isAttestationFresh(avatarBody), 'avatar push freshness reuses attestation window');
+
+// --- Avatar push client ---
+header('pushAvatarToCollective');
+
+let capturedUrl = null;
+let capturedInit = null;
+const mockFetch = async (url, init) => {
+  capturedUrl = url;
+  capturedInit = init;
+  return new Response(JSON.stringify({ success: true }), { status: 200 });
+};
+
+const pushResult = await pushAvatarToCollective(
+  'test-id-123',
+  'gallery',
+  'https://cdn.vybra.org/avatars/agent-1/avatar.png',
+  {
+    url: 'https://vybra-collective.vercel.app/api/passport/verify',
+    signingSecret: 'test-secret-12345',
+    fetch: mockFetch,
+  }
+);
+assert(pushResult.ok === true, 'push succeeds against mock endpoint');
+assert(
+  capturedUrl === 'https://vybra-collective.vercel.app/api/passport/avatar',
+  'derives /avatar sibling from /verify URL'
+);
+assert(capturedInit.method === 'POST', 'push uses POST');
+const sentBody = JSON.parse(capturedInit.body);
+assert(sentBody.identityId === 'test-id-123' && sentBody.surface === 'gallery', 'body carries identity + surface');
+assert(sentBody.avatarUrl === 'https://cdn.vybra.org/avatars/agent-1/avatar.png', 'body carries avatarUrl');
+assert(capturedInit.body === avatarPushCanonical(sentBody), 'body is canonical JSON');
+const sentSig = new Headers(capturedInit.headers).get('x-vybra-attestation-sig');
+assert(verifyAvatarPush(sentBody, sentSig, 'test-secret-12345'), 'wire signature verifies over sent body');
+
+const nullPush = await pushAvatarToCollective('test-id-123', 'gallery', null, {
+  url: 'https://vybra-collective.vercel.app/api/passport/verify',
+  signingSecret: 'test-secret-12345',
+  fetch: mockFetch,
+});
+assert(nullPush.ok === true && nullPush.value.body.avatarUrl === null, 'null avatarUrl (delete) pushes cleanly');
+
+const misconfiguredPush = await pushAvatarToCollective('test-id-123', 'gallery', null, {
+  url: 'https://vybra-collective.vercel.app/api/passport/attest',
+  signingSecret: 'test-secret-12345',
+  fetch: mockFetch,
+});
+assert(
+  misconfiguredPush.ok === false && misconfiguredPush.error.kind === 'misconfigured',
+  'non-/verify URL is misconfigured'
+);
 
 // --- Surface links ---
 header('Surface Links');
@@ -457,6 +534,16 @@ assert(
   'handleHints filled'
 );
 assert(checkPassportConsistency(upgraded.payload).length === 0, 'upgraded v1 payload passes consistency checks');
+assert(!('avatarUrl' in upgraded.payload.identity), 'absent identity.avatarUrl stays absent after upgrade');
+
+const upgradedWithAvatar = upgradePassportPayload({
+  ...v1Payload,
+  identity: { ...v1Payload.identity, avatarUrl: 'https://cdn.vybra.org/avatars/agent-1/avatar.png' },
+});
+assert(
+  upgradedWithAvatar.payload.identity.avatarUrl === 'https://cdn.vybra.org/avatars/agent-1/avatar.png',
+  'identity.avatarUrl preserved through upgrade'
+);
 
 const v0Like = { identity: { id: 'x', displayName: 'Iris Hart' } };
 const upgradedV0 = upgradePassportPayload(v0Like);

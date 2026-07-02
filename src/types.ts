@@ -13,6 +13,7 @@ export interface PassportIdentity {
   email: string;
   displayName: string;
   bio: string | null;
+  avatarUrl?: string | null;
 }
 
 export type SurfaceHandleHints = Partial<Record<Surface, string>>;

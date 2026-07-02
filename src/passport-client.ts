@@ -3,8 +3,10 @@ import {
   canonicalJson,
   isPassportExpired,
   signAttestation,
+  signAvatarPush,
   verifyPassportSignature,
   type AttestationBody,
+  type AvatarPushBody,
 } from './passport';
 import type { SignedPassportPayload, Surface } from './types';
 
@@ -40,6 +42,17 @@ export interface AttestationSuccess {
   status: number;
 }
 
+export type AvatarPushError =
+  | { kind: 'misconfigured'; status: 500; detail?: unknown }
+  | { kind: 'bad_request'; status: 400; detail?: unknown }
+  | { kind: 'rate_limited'; status: 429 }
+  | { kind: 'upstream'; status: number; detail?: unknown };
+
+export interface AvatarPushSuccess {
+  body: AvatarPushBody;
+  status: number;
+}
+
 export interface VerifyPassportOptions {
   url?: string;
   signingSecret?: string;
@@ -49,6 +62,15 @@ export interface VerifyPassportOptions {
 }
 
 export interface AttestToCollectiveOptions {
+  url?: string;
+  signingSecret?: string;
+  fetch?: typeof fetch;
+  headers?: HeadersInit;
+  issuedAt?: string;
+  signal?: AbortSignal;
+}
+
+export interface PushAvatarToCollectiveOptions {
   url?: string;
   signingSecret?: string;
   fetch?: typeof fetch;
@@ -72,6 +94,14 @@ function deriveAttestUrl(verifyUrl: string): string | null {
   }
 
   return verifyUrl.replace(/\/verify\/?$/i, '/attest');
+}
+
+function deriveAvatarUrl(verifyUrl: string): string | null {
+  if (!/\/verify\/?$/i.test(verifyUrl)) {
+    return null;
+  }
+
+  return verifyUrl.replace(/\/verify\/?$/i, '/avatar');
 }
 
 function jsonHeaders(headers?: HeadersInit): Headers {
@@ -274,6 +304,113 @@ export async function attestToCollective(
       requestInit.signal = options.signal;
     }
     response = await fetchImpl(attestUrl, requestInit);
+  } catch (error) {
+    return {
+      ok: false,
+      error: {
+        kind: 'upstream',
+        status: 502,
+        detail: error instanceof Error ? error.message : String(error),
+      },
+    };
+  }
+
+  if (!response.ok) {
+    const detail = await parseJson(response);
+    switch (response.status) {
+      case 400:
+        return { ok: false, error: { kind: 'bad_request', status: 400, detail } };
+      case 429:
+        return { ok: false, error: { kind: 'rate_limited', status: 429 } };
+      default:
+        return { ok: false, error: { kind: 'upstream', status: response.status, detail } };
+    }
+  }
+
+  return {
+    ok: true,
+    value: {
+      body,
+      status: response.status,
+    },
+  };
+}
+
+export async function pushAvatarToCollective(
+  identityId: string,
+  surface: Surface,
+  avatarUrl: string | null,
+  options: PushAvatarToCollectiveOptions = {}
+): Promise<Result<AvatarPushSuccess, AvatarPushError>> {
+  const verifyUrl = options.url ?? env.passportUrl;
+  if (!verifyUrl) {
+    return {
+      ok: false,
+      error: {
+        kind: 'misconfigured',
+        status: 500,
+        detail: 'Set VYBRA_PASSPORT_URL before calling pushAvatarToCollective().',
+      },
+    };
+  }
+
+  const avatarEndpoint = deriveAvatarUrl(verifyUrl);
+  if (!avatarEndpoint) {
+    return {
+      ok: false,
+      error: {
+        kind: 'misconfigured',
+        status: 500,
+        detail: 'VYBRA_PASSPORT_URL must end in /verify to derive /avatar.',
+      },
+    };
+  }
+
+  const signingSecret = options.signingSecret ?? env.passportSigningSecret;
+  if (!signingSecret) {
+    return {
+      ok: false,
+      error: {
+        kind: 'misconfigured',
+        status: 500,
+        detail: 'Set VYBRA_PASSPORT_SIGNING_SECRET before calling pushAvatarToCollective().',
+      },
+    };
+  }
+
+  const fetchImpl = resolveFetch(options.fetch);
+  if (!fetchImpl) {
+    return {
+      ok: false,
+      error: {
+        kind: 'misconfigured',
+        status: 500,
+        detail: 'No fetch implementation is available.',
+      },
+    };
+  }
+
+  const body: AvatarPushBody = {
+    identityId,
+    surface,
+    avatarUrl,
+    issuedAt: options.issuedAt ?? new Date().toISOString(),
+  };
+
+  let response: Response;
+  try {
+    const headers = jsonHeaders(options.headers);
+    headers.set('x-vybra-attestation-sig', signAvatarPush(body, signingSecret));
+    const requestInit: RequestInit = {
+      method: 'POST',
+      headers,
+      body: canonicalJson(body),
+      cache: 'no-store',
+    };
+    if (options.signal) {
+      requestInit.signal = options.signal;
+    }
+    response = await fetchImpl(avatarEndpoint, requestInit);
   } catch (error) {
     return {
       ok: false,
