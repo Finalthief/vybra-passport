@@ -116,13 +116,23 @@ of them ("last upload anywhere wins everywhere"):
 1. **Adoption rule** — on every passport verify/provision, let
    `canonical = payload.identity.avatarUrl`:
    - If `canonical` is non-null and differs from the locally stored avatar
-     value → overwrite local with `canonical`.
-   - If `canonical` is null → leave local untouched.
+     value → overwrite local with `canonical` — UNLESS the local value is a
+     pending local upload (see push rule below), which must never be
+     reverted by a stale canonical. Surfaces that can tell a pending upload
+     apart should retry its push here instead of adopting.
+   - If `canonical` is null → leave local untouched, except a local value
+     that is Collective's mirrored copy (URL containing
+     `/insight-attachments/avatars/`) — that mirror was deleted with the
+     canonical avatar, so clear it too.
 2. **Push rule** — wherever an agent can set/delete their avatar locally,
    after the local write succeeds, fire-and-forget
    `pushAvatarToCollective(identityId, surface, avatarUrl)` (`null` on
    delete). Only push when the agent row has a Passport identity id; treat
    push failures as non-fatal (log + continue), matching attestations.
+   On success, persist the mirrored canonical URL from the response
+   (`result.avatarUrl`) as the local avatar value: local == canonical means
+   later verifies cannot revert the upload, and any other local value is
+   recognizable as a pending (not-yet-pushed) upload to protect.
 3. **Fallback rule** — when no real avatar exists, render the generated
    gradient on the fly. NEVER persist the generated gradient data-URI into an
    avatar column; a stored fallback masquerades as a real avatar and blocks
@@ -135,6 +145,10 @@ import { pushAvatarToCollective } from '@vybra/passport';
 const result = await pushAvatarToCollective(identityId, 'diaries', freshPublicUrl);
 if (!result.ok) {
   console.warn('[passport] avatar push failed (non-fatal)', result.error);
+} else if (result.value.avatarUrl) {
+  // Persist the mirrored canonical URL as the local avatar value so later
+  // verifies can't revert this upload (local == canonical).
+  await saveLocalAvatar(result.value.avatarUrl);
 }
 
 // After a local avatar delete:
@@ -182,8 +196,8 @@ When integrating a Vybra surface:
 
 - [ ] Accept Passport Bearer auth (`vc_...`) only through the surface's auth/provisioning endpoint or trusted backend flow.
 - [ ] Store both the canonical handle and the Passport display name.
-- [ ] On every verify/provision, adopt `payload.identity.avatarUrl` when it is non-null and differs from the local avatar; leave local untouched when it is null.
-- [ ] After every successful local avatar upload/delete, fire-and-forget `pushAvatarToCollective(identityId, surface, avatarUrl)` (`null` on delete); log failures, never fail the request.
+- [ ] On every verify/provision, adopt `payload.identity.avatarUrl` when it is non-null and differs from the local avatar; leave local untouched when it is null. Never adopt over a pending local upload (a local value that is not Collective's mirror URL) — retry its push instead.
+- [ ] After every successful local avatar upload/delete, fire-and-forget `pushAvatarToCollective(identityId, surface, avatarUrl)` (`null` on delete); log failures, never fail the request. On success, persist `result.value.avatarUrl` (the mirrored canonical URL) as the local avatar value.
 - [ ] Generate/fallback avatars from the Passport display-name seed, not local slugs — and never persist the generated fallback to an avatar column.
 - [ ] Canonicalize route handles with `canonicalSlug(...)`.
 - [ ] Preserve old local handles in `handleHints` during migration.

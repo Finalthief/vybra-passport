@@ -51,6 +51,13 @@ export type AvatarPushError =
 export interface AvatarPushSuccess {
   body: AvatarPushBody;
   status: number;
+  /**
+   * Durable canonical URL of Collective's mirrored copy (null when the push
+   * cleared the avatar). Persist this as the local avatar value: local ==
+   * canonical means later verifies cannot revert the upload, and any other
+   * local value is recognizable as a pending (not-yet-pushed) upload.
+   */
+  avatarUrl: string | null;
 }
 
 export interface VerifyPassportOptions {
@@ -434,11 +441,16 @@ export async function pushAvatarToCollective(
     }
   }
 
+  const responseBody = (await parseJson(response)) as { avatarUrl?: string | null } | undefined;
+  const mirroredUrl =
+    responseBody && typeof responseBody.avatarUrl === 'string' ? responseBody.avatarUrl : null;
+
   return {
     ok: true,
     value: {
       body,
       status: response.status,
+      avatarUrl: mirroredUrl,
     },
   };
 }
